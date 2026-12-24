@@ -90,6 +90,11 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
     pointerY: number;
     left: number;
     top: number;
+    width: number;
+    height: number;
+    nextLeft: number;
+    nextTop: number;
+    frameId: number | null;
   } | null>(null);
 
   useEffect(() => {
@@ -110,6 +115,11 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
       pointerY: event.clientY,
       left: bounds.left,
       top: bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      nextLeft: bounds.left,
+      nextTop: bounds.top,
+      frameId: null,
     };
     setPosition({ left: bounds.left, top: bounds.top });
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -117,16 +127,34 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
 
   const handleDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
-    const bounds = calculatorRef.current?.getBoundingClientRect();
-    if (!origin || !bounds) return;
+    if (!origin) return;
 
-    setPosition({
-      left: Math.max(0, Math.min(window.innerWidth - bounds.width, origin.left + event.clientX - origin.pointerX)),
-      top: Math.max(0, Math.min(window.innerHeight - bounds.height, origin.top + event.clientY - origin.pointerY)),
-    });
+    origin.nextLeft = Math.max(
+      0,
+      Math.min(window.innerWidth - origin.width, origin.left + event.clientX - origin.pointerX)
+    );
+    origin.nextTop = Math.max(
+      0,
+      Math.min(window.innerHeight - origin.height, origin.top + event.clientY - origin.pointerY)
+    );
+
+    if (origin.frameId === null) {
+      origin.frameId = requestAnimationFrame(() => {
+        const drag = dragOriginRef.current;
+        if (!drag || !calculatorRef.current) return;
+        calculatorRef.current.style.left = `${drag.nextLeft}px`;
+        calculatorRef.current.style.top = `${drag.nextTop}px`;
+        drag.frameId = null;
+      });
+    }
   };
 
   const handleDragEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragOriginRef.current;
+    if (drag) {
+      if (drag.frameId !== null) cancelAnimationFrame(drag.frameId);
+      setPosition({ left: drag.nextLeft, top: drag.nextTop });
+    }
     dragOriginRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -342,7 +370,6 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
         top: position.top,
         right: 'auto',
         bottom: 'auto',
-        transform: 'none',
       }
     : undefined;
 
@@ -369,7 +396,7 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
         style={calculatorStyle}
         role="region"
         aria-label="Quick calculator"
-        className={`pointer-events-auto fixed left-3 right-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[60] mx-auto w-auto max-w-[360px] max-h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain rounded-3xl border border-zinc-200 bg-white p-3 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 sm:left-auto sm:right-6 sm:top-1/2 sm:bottom-auto sm:mx-0 sm:w-[360px] sm:translate-y-[-50%] sm:overflow-visible sm:max-h-none sm:p-5 ${mobileMinimized ? 'hidden sm:block' : ''}`}
+        className={`pointer-events-auto fixed left-3 right-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[60] mx-auto w-auto max-w-[360px] max-h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain rounded-3xl border border-zinc-200 bg-white p-3 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 sm:left-auto sm:right-6 sm:top-1/2 sm:bottom-auto sm:mx-0 sm:w-[360px] ${position ? '' : 'sm:translate-y-[-50%]'} sm:overflow-visible sm:max-h-none sm:p-5 ${mobileMinimized ? 'hidden sm:block' : ''}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800/80">
