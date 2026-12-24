@@ -13,6 +13,9 @@ import {
   Minus,
   Divide,
   X as Multiply,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
 } from 'lucide-react';
 
 interface QuickCalculatorModalProps {
@@ -20,18 +23,122 @@ interface QuickCalculatorModalProps {
   onClose: () => void;
 }
 
+function evaluateMath(expr: string): number | null {
+  const tokens = expr.match(/(?:\d+(?:\.\d*)?|\.\d+|[+\-×÷])/g);
+  if (!tokens || tokens.join('') !== expr.replace(/\s/g, '')) return null;
+
+  let index = 0;
+  const parsePrimary = (): number | null => {
+    let sign = 1;
+    while (tokens[index] === '+' || tokens[index] === '-') {
+      if (tokens[index] === '-') sign *= -1;
+      index += 1;
+    }
+
+    const token = tokens[index];
+    if (!token || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(token)) return null;
+    index += 1;
+    return sign * Number(token);
+  };
+
+  const parseTerm = (): number | null => {
+    let value = parsePrimary();
+    if (value === null) return null;
+
+    while (tokens[index] === '×' || tokens[index] === '÷') {
+      const operator = tokens[index];
+      index += 1;
+      const nextValue = parsePrimary();
+      if (nextValue === null) return null;
+      value = operator === '×' ? value * nextValue : value / nextValue;
+    }
+
+    return value;
+  };
+
+  const parseExpression = (): number | null => {
+    let value = parseTerm();
+    if (value === null) return null;
+
+    while (tokens[index] === '+' || tokens[index] === '-') {
+      const operator = tokens[index];
+      index += 1;
+      const nextValue = parseTerm();
+      if (nextValue === null) return null;
+      value = operator === '+' ? value + nextValue : value - nextValue;
+    }
+
+    return value;
+  };
+
+  const result = parseExpression();
+  if (result === null || index !== tokens.length || !Number.isFinite(result)) return null;
+  return Math.round(result * 10000) / 10000;
+}
+
 export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalProps) {
   const [displayValue, setDisplayValue] = useState('0');
   const [expression, setExpression] = useState('');
   const [copied, setCopied] = useState(false);
   const [justCalculated, setJustCalculated] = useState(false);
-  const modalRef = useRef<HTMLDivElement>(null);
+  const [hasCurrentInput, setHasCurrentInput] = useState(false);
+  const [mobileMinimized, setMobileMinimized] = useState(false);
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const calculatorRef = useRef<HTMLDivElement>(null);
+  const dragOriginRef = useRef<{
+    pointerX: number;
+    pointerY: number;
+    left: number;
+    top: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.innerWidth < 640) setPosition(null);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const handleDragStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (window.innerWidth < 640 || event.button !== 0 || !calculatorRef.current) return;
+
+    event.preventDefault();
+    const bounds = calculatorRef.current.getBoundingClientRect();
+    dragOriginRef.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      left: bounds.left,
+      top: bounds.top,
+    };
+    setPosition({ left: bounds.left, top: bounds.top });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    const bounds = calculatorRef.current?.getBoundingClientRect();
+    if (!origin || !bounds) return;
+
+    setPosition({
+      left: Math.max(0, Math.min(window.innerWidth - bounds.width, origin.left + event.clientX - origin.pointerX)),
+      top: Math.max(0, Math.min(window.innerHeight - bounds.height, origin.top + event.clientY - origin.pointerY)),
+    });
+  };
+
+  const handleDragEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    dragOriginRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
 
   // Clear all
   const handleClear = useCallback(() => {
     setDisplayValue('0');
     setExpression('');
     setJustCalculated(false);
+    setHasCurrentInput(false);
   }, []);
 
   // Backspace
@@ -49,41 +156,24 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
   // Append digit or decimal
   const handleDigit = useCallback(
     (digit: string) => {
+      if (justCalculated) {
+        setJustCalculated(false);
+        setExpression('');
+        setDisplayValue(digit === '.' ? '0.' : digit);
+        setHasCurrentInput(true);
+        return;
+      }
+
       setDisplayValue((prev) => {
-        if (justCalculated) {
-          setJustCalculated(false);
-          setExpression('');
-          return digit === '.' ? '0.' : digit;
-        }
         if (prev === '0' && digit !== '.') return digit;
         if (digit === '.' && prev.includes('.')) return prev;
-        if (prev.length >= 14) return prev; // Limit display length
+        if (prev.replace('-', '').replace('.', '').length >= 16) return prev;
         return prev + digit;
       });
+      setHasCurrentInput(true);
     },
     [justCalculated]
   );
-
-  // Safely evaluate math expression string
-  const evaluateMath = (expr: string): number | null => {
-    try {
-      // Replace visual signs with JavaScript operators
-      const sanitized = expr
-        .replace(/×/g, '*')
-        .replace(/÷/g, '/')
-        .replace(/[^-()\d/*+.]/g, '');
-      if (!sanitized) return null;
-      // Use Function constructor in isolated scope for simple arithmetic only
-      const fn = new Function(`'use strict'; return (${sanitized})`);
-      const val = fn();
-      if (typeof val === 'number' && !isNaN(val) && isFinite(val)) {
-        return Math.round(val * 10000) / 10000;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  };
 
   // Handle operator (+, -, ×, ÷)
   const handleOperator = useCallback(
@@ -94,23 +184,20 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
         setJustCalculated(false);
         setExpression(`${displayValue} ${op} `);
         setDisplayValue('0');
+        setHasCurrentInput(false);
         return;
       }
 
-      if (expression && !expression.endsWith(' ')) {
-        const fullExpr = expression + displayValue;
-        const res = evaluateMath(fullExpr);
-        if (res !== null) {
-          setExpression(`${res} ${op} `);
-          setDisplayValue('0');
-          return;
-        }
+      if (expression && !hasCurrentInput) {
+        setExpression((prev) => prev.replace(/[+\-×÷]\s*$/, `${op} `));
+        return;
       }
 
       setExpression((prev) => `${prev}${displayValue} ${op} `);
       setDisplayValue('0');
+      setHasCurrentInput(false);
     },
-    [displayValue, expression, justCalculated]
+    [displayValue, expression, hasCurrentInput, justCalculated]
   );
 
   // Equals / Calculate
@@ -123,9 +210,11 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
       setExpression(`${fullExpr} =`);
       setDisplayValue(String(result));
       setJustCalculated(true);
+      setHasCurrentInput(false);
     } else {
       setDisplayValue('Error');
       setJustCalculated(true);
+      setHasCurrentInput(false);
     }
   }, [expression, displayValue]);
 
@@ -135,22 +224,27 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
     if (!isNaN(val)) {
       const result = val / 100;
       setDisplayValue(String(result));
+      setHasCurrentInput(true);
     }
   }, [displayValue]);
 
   // Quick GST (+18%)
   const handleAddGst = useCallback(
     (percent: number) => {
-      const val = parseFloat(displayValue);
-      if (!isNaN(val)) {
-        const gstAmount = val * (percent / 100);
-        const total = Math.round((val + gstAmount) * 100) / 100;
-        setExpression(`${val} + ${percent}% (${Math.round(gstAmount * 100) / 100}) =`);
-        setDisplayValue(String(total));
-        setJustCalculated(true);
-      }
+      const hasPendingExpression = Boolean(expression) && !justCalculated;
+      const baseExpression = hasPendingExpression ? `${expression}${displayValue}` : displayValue;
+      const baseValue = hasPendingExpression ? evaluateMath(baseExpression) : Number(displayValue);
+      if (baseValue === null || !Number.isFinite(baseValue)) return;
+
+      const gstAmount = Math.round(baseValue * (percent / 100) * 100) / 100;
+      const total = Math.round((baseValue + gstAmount) * 100) / 100;
+      const baseLabel = hasPendingExpression ? `${baseExpression} = ${baseValue}` : String(baseValue);
+      setExpression(`${baseLabel} + ${percent}% GST (${gstAmount}) =`);
+      setDisplayValue(String(total));
+      setJustCalculated(true);
+      setHasCurrentInput(false);
     },
-    [displayValue]
+    [displayValue, expression, justCalculated]
   );
 
   // Toggle plus/minus
@@ -159,6 +253,7 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
       if (prev === '0' || prev === 'Error') return prev;
       return prev.startsWith('-') ? prev.slice(1) : '-' + prev;
     });
+    setHasCurrentInput(true);
   }, []);
 
   // Copy to clipboard
@@ -175,6 +270,14 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return;
+      }
+
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
         handleDigit(e.key);
@@ -214,7 +317,6 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
 
   if (!isOpen) return null;
 
-  // Format large values with Indian thousand grouping
   const formatDisplay = (val: string) => {
     if (val === 'Error' || val.includes('e')) return val;
     const parts = val.split('.');
@@ -234,15 +336,52 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
     return (isNeg ? '-' : '') + formattedInt + decimalPart;
   };
 
+  const calculatorStyle = position
+    ? {
+        left: position.left,
+        top: position.top,
+        right: 'auto',
+        bottom: 'auto',
+        transform: 'none',
+      }
+    : undefined;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150">
+    <div className="pointer-events-none fixed inset-0 z-[60]">
+      {mobileMinimized && (
+        <button
+          type="button"
+          onClick={() => setMobileMinimized(false)}
+          className="pointer-events-auto fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-3 z-[60] flex items-center gap-2 rounded-full border border-emerald-500/30 bg-white/95 px-4 py-2.5 text-sm font-semibold text-zinc-800 shadow-xl backdrop-blur dark:bg-zinc-950/95 dark:text-zinc-100 sm:hidden"
+          aria-label={`Reopen calculator. Current result ${formatDisplay(displayValue)}`}
+        >
+          <Calculator className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <span>Calculator</span>
+          <span className="max-w-24 truncate font-mono text-emerald-700 dark:text-emerald-300">
+            {formatDisplay(displayValue)}
+          </span>
+          <ChevronUp className="h-4 w-4" />
+        </button>
+      )}
+
       <div
-        ref={modalRef}
-        className="relative w-full max-w-[340px] sm:max-w-[360px] overflow-hidden rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 sm:p-5 shadow-2xl transition-all"
+        ref={calculatorRef}
+        style={calculatorStyle}
+        role="region"
+        aria-label="Quick calculator"
+        className={`pointer-events-auto fixed left-3 right-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[60] mx-auto w-auto max-w-[360px] max-h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain rounded-3xl border border-zinc-200 bg-white p-3 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 sm:left-auto sm:right-6 sm:top-1/2 sm:bottom-auto sm:mx-0 sm:w-[360px] sm:translate-y-[-50%] sm:overflow-visible sm:max-h-none sm:p-5 ${mobileMinimized ? 'hidden sm:block' : ''}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800/80">
-          <div className="flex items-center gap-2">
+          <div
+            onPointerDown={handleDragStart}
+            onPointerMove={handleDragMove}
+            onPointerUp={handleDragEnd}
+            onPointerCancel={handleDragEnd}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left sm:cursor-grab sm:active:cursor-grabbing sm:touch-none"
+            title="Drag to move calculator"
+          >
+            <GripVertical className="hidden h-4 w-4 shrink-0 text-zinc-400 sm:block" />
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
               <Calculator className="h-4 w-4" />
             </div>
@@ -255,6 +394,16 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
           </div>
 
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setMobileMinimized(true)}
+              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-900 dark:hover:text-white sm:hidden"
+              aria-label="Minimize calculator"
+              title="Minimize"
+            >
+              <ChevronDown className="h-4 w-4" />
+            </button>
+
             <button
               type="button"
               onClick={handleCopy}
@@ -277,6 +426,8 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
             <button
               type="button"
               onClick={onClose}
+              aria-label="Close calculator"
+              title="Close calculator"
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-white transition-colors"
             >
               <X className="h-4 w-4" />
@@ -285,11 +436,11 @@ export function QuickCalculatorModal({ isOpen, onClose }: QuickCalculatorModalPr
         </div>
 
         {/* Display Screen */}
-        <div className="my-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 p-3 text-right">
-          <div className="min-h-[16px] text-[11px] font-mono text-zinc-400 dark:text-zinc-500 truncate">
+        <div className="my-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-3 text-right dark:border-zinc-800 dark:bg-zinc-900/60">
+          <div className="max-h-16 min-h-[16px] overflow-y-auto whitespace-normal break-words text-[11px] font-mono leading-relaxed text-zinc-500 dark:text-zinc-400">
             {expression || '\u00A0'}
           </div>
-          <div className="mt-0.5 font-mono text-2xl sm:text-3xl font-extrabold tracking-tight text-zinc-900 dark:text-white truncate">
+          <div className="mt-0.5 overflow-x-auto whitespace-nowrap font-mono text-2xl font-extrabold tabular-nums tracking-tight text-zinc-900 dark:text-white sm:text-3xl">
             {formatDisplay(displayValue)}
           </div>
         </div>
